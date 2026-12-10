@@ -33,8 +33,10 @@ const examples = [
 
 export function Container(): React.JSX.Element {
   const [selected, setSelected] = React.useState((): Example => {
+    // ?example=<name> in the URL wins, so a link can open a given example
+    const fromUrl = new URLSearchParams(window.location.search).get("example");
     const fromStorage = localStorage.getItem("selected");
-    return fromStorage !== null && examples.includes(fromStorage as Example) ? (fromStorage as Example) : "Abstract3DAutoSize";
+    return [fromUrl, fromStorage].find((e): e is Example => examples.includes(e as Example)) ?? "Abstract3DAutoSize";
   });
   const [theme, setTheme] = React.useState((): Theme => (localStorage.getItem("theme") === "dark" ? "dark" : "light"));
 

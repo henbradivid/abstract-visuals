@@ -6,6 +6,8 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 const analyze = process.env.ANALYZE === "1";
 
 export default defineConfig({
+  // GitHub Pages serves the app under /<repo>/, set by the pages workflow
+  base: process.env.BASE_PATH ?? "/",
   plugins: [
     react(),
     nodePolyfills(),
