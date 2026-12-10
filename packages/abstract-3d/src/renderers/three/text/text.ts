@@ -8,7 +8,11 @@ import { DataTexture, LinearFilter, RedFormat, UnsignedByteType } from "three";
  */
 
 export const RASTER_SIZE = 96;
-export const SDF_BUFFER = 8;
+/**
+ * The raster pixels round each glyph, which its quad reaches past it: 0.1875 em, 2.6 px of 14 px text, room for a fixed size text's weight, outline
+ * and antialiasing; the distance field reaches 18 raster pixels outside the edge, `SDF_RADIUS` × (1 - its 0.25 cutoff), so no further
+ */
+export const SDF_BUFFER = 18;
 /** The distance, in raster pixels, the distance field's values span */
 export const SDF_RADIUS = 24;
 /** The distance field's value at the glyph's edge, from tiny-sdf's default cutoff of 0.25 */

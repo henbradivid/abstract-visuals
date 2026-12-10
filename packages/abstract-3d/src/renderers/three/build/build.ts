@@ -1,6 +1,7 @@
 import {
   Box3,
   type BufferGeometry,
+  type Camera,
   Group,
   type Intersection,
   Matrix4,
@@ -46,6 +47,8 @@ import {
   getSlotBox,
   paintSlot,
   placeSlot,
+  scaleTexts,
+  setTextBackdrop,
 } from "./parts.js";
 
 /** Compiled items → parts, with a slot per item, and painting, animating, culling, picking and disposing them */
@@ -62,6 +65,8 @@ export type BuildOptions = {
   readonly onTextureLoaded?: () => void;
   /** Lit by the studio, whose reflections metals show; true by default */
   readonly studio?: boolean;
+  /** The CSS color behind the canvas, which texts' outlines are drawn in; see the viewer's option */
+  readonly backdrop?: string;
 };
 
 export type BuiltScene = {
@@ -189,7 +194,13 @@ export function buildScene(compiled: CompiledScene, options: BuildOptions): Buil
   acceptedBoxes.forEach(({ t }, i) => built.targetOfVolume.set(accepted.volumes.children[i]!, t));
   paintScene(built, { ...options.structure, dimensionsClickable: false });
   parts.forEach((part) => flushPart(part, true));
+  setBackdrop(built, options.backdrop);
   return built;
+}
+
+/** Texts' outlines are drawn in the backdrop's color, or without one in a contrasting one */
+export function setBackdrop(built: BuiltScene, backdrop: string | undefined): void {
+  built.parts.forEach((part) => setTextBackdrop(part, backdrop));
 }
 
 /** Repaints the targets whose highlight changed, boxes the selected groups and colors the hotspots */
@@ -301,8 +312,15 @@ export function getSolidsBox(built: BuiltScene, targets: ReadonlyArray<number>):
   return bounds;
 }
 
-export function cullScene(built: BuiltScene, cameraPosition: Vector3): void {
-  built.parts.forEach((part) => cullLines(part, cameraPosition));
+/**
+ * The per frame pass for the camera, its matrices updated: hides the lines facing away from it, and scales the fixed size texts for a canvas
+ * `heightPx` CSS pixels high
+ */
+export function cullScene(built: BuiltScene, camera: Camera, heightPx: number): void {
+  built.parts.forEach((part) => {
+    cullLines(part, camera.position);
+    scaleTexts(part, camera, heightPx);
+  });
 }
 
 /** The shown objects that can be picked, the accepted groups' boxes too, but lines and the hotspots' symbols, which are picked first */
@@ -353,7 +371,17 @@ function createPart(
     case "text":
       return createTextPart(
         items.flatMap(({ mesh: { geometry: g } }) =>
-          g.type === "Text" ? [{ text: g.text, fontSize: g.fontSize ?? compiled.textHeight, local: transform(g.pos, g.rot) }] : []
+          g.type === "Text"
+            ? [
+                {
+                  text: g.text,
+                  fontSize: g.fontSize ?? compiled.textHeight,
+                  local: transform(g.pos, g.rot),
+                  pixelSize: g.fixedSize ? (g.fontSize ?? 14) : 0,
+                  outline: g.outline ? 1.5 : 0,
+                },
+              ]
+            : []
         ),
         options.atlas
       );

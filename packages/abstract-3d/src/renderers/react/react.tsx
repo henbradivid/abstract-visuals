@@ -29,7 +29,7 @@ export function Viewer(props: ViewerProps): React.JSX.Element {
   const { scene, createGroupId, useAlphaTest, selectedIds, hoveredIdsExternal, onClickGroup, view, controls } = props;
   const { lights, environmentIntensity, studio, groundShadow, shadows, quality, showDimensions, popovers, getTooltips } = props;
   const { onHoverGroup, onContextMenuGroup, onClickRelation, onHoverRelation, onPointerMissed, sceneFallback, className, style } = props;
-  const { canDragGroup, onDragGroup, onDropGroup, onDropExternal } = props;
+  const { canDragGroup, onDragGroup, onDropGroup, onDropExternal, backdrop } = props;
   // Equal by value, so inline objects don't refit the camera, recreate the gizmo or rebuild the scene
   const camera = useStableValue(props.camera);
   const bufferZones = useStableValue(props.bufferZones);
@@ -84,6 +84,7 @@ export function Viewer(props: ViewerProps): React.JSX.Element {
   useEffect(() => updateViewer(viewer.current!, { lights, environmentIntensity, studio }), [lights, environmentIntensity, studio]);
   useEffect(() => updateViewer(viewer.current!, { quality }), [quality]);
   useEffect(() => updateViewer(viewer.current!, { showDimensions }), [showDimensions]);
+  useEffect(() => updateViewer(viewer.current!, { backdrop }), [backdrop]);
   useEffect(() => updateViewer(viewer.current!, { groundShadow, shadows }), [groundShadow, shadows]);
   useEffect(
     () =>

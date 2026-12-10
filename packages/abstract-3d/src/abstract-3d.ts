@@ -367,6 +367,13 @@ export type Text = {
   /** The scene's text height, see `sceneTextHeight`, if not set */
   readonly fontSize?: number;
   readonly background?: TextBackground;
+  /**
+   * `fontSize` is in CSS pixels, 14 if not set, and the text keeps that size on screen while zooming, centered on its position as other text. Fixed
+   * size text has no background and counts as a point in the bounds
+   */
+  readonly fixedSize?: boolean;
+  /** The text has a 1.5 screen pixel outline in a color that contrasts with the text's */
+  readonly outline?: boolean;
 };
 
 /** A circle or a rectangle `depth` behind the text, half as thick, `padding` past it on every side, its edge an `outline` wide band */
@@ -875,8 +882,8 @@ export function boundsCone(c: Cone, parentPos: Vec3, parentRot: Vec3): Bounds3 {
 
 /** The bounds of the text and its background, `textHeight` high without a font size */
 export function boundsText(t: Text, parentPos: Vec3, parentRot: Vec3, textHeight: number = defaultDimensionTextHeight): Bounds3 {
-  const size = textSize(t.text, t.fontSize ?? textHeight);
-  const padding = 2 * (t.background?.padding ?? 0);
+  const size = t.fixedSize ? vec2Zero : textSize(t.text, t.fontSize ?? textHeight);
+  const padding = t.fixedSize ? 0 : 2 * (t.background?.padding ?? 0);
   return boundsPlane({ type: "Plane", pos: t.pos, size: vec2(size.x + padding, size.y + padding), rot: t.rot }, parentPos, parentRot);
 }
 
@@ -917,7 +924,7 @@ export function sceneTextHeight(groups: ReadonlyArray<Group>): number {
 /** The group with its texts' backgrounds as the meshes just behind each text, in a group after its own, sized by its font size or else `textHeight` */
 export function groupTextBackgrounds(g: Group, textHeight: number): Group {
   const backgrounds = (g.meshes ?? []).flatMap((m): ReadonlyArray<Group> => {
-    if (m.geometry.type !== "Text" || !m.geometry.background) {
+    if (m.geometry.type !== "Text" || !m.geometry.background || m.geometry.fixedSize) {
       return [];
     }
     const { padding, outline, depth, material, outlineMaterial, shape } = m.geometry.background;
@@ -1302,9 +1309,11 @@ export const text = (
   fontSize: number | undefined,
   material: Material,
   rot = vec3Zero,
-  background?: TextBackground
+  background?: TextBackground,
+  fixedSize?: boolean,
+  outline?: boolean
 ): TextMesh => ({
-  geometry: { type: "Text", pos, text, fontSize, rot, background },
+  geometry: { type: "Text", pos, text, fontSize, rot, background, fixedSize, outline },
   material,
 });
 

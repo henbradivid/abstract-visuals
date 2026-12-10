@@ -9,17 +9,18 @@ import { systemair3 } from "./generated/systemair-3.js";
 import { systemair4 } from "./generated/systemair-4.js";
 import { systemair5 } from "./generated/systemair-5.js";
 import { systemair6 } from "./generated/systemair-6.js";
+import { systemair7 } from "./generated/systemair-7.js";
 import { systemair } from "./generated/systemair.js";
 import { assignMaterialTypes } from "./material-types.js";
 import { materialsScene } from "./materials-scene.js";
 import { roundBoxes } from "./round-boxes.js";
-import { getThemedScene, ThemeContext } from "./theme.js";
+import { getThemedScene, ThemeContext, viewerBackdrop } from "./theme.js";
 
 const sceneFallback = <div>Loading</div>;
 
 export function Abstract3DAutoSizeExample(): React.ReactNode {
   const [cameraType, setCameraType] = React.useState<"Perspective" | "Orthographic">("Perspective");
-  const [model, setModel] = React.useState<string>("systemair");
+  const [model, setModel] = React.useState<string>("systemair7");
   const [quality, setQuality] = React.useState<React3Js.Quality>("high");
   const [groundShadow, setGroundShadow] = React.useState(true);
   const [typed, setTyped] = React.useState(true);
@@ -94,6 +95,8 @@ export function Abstract3DAutoSizeExample(): React.ReactNode {
         return systemair5;
       case "systemair6":
         return systemair6;
+      case "systemair7":
+        return systemair7;
       case "materials":
         return materialsScene;
       case "edges":
@@ -119,6 +122,7 @@ export function Abstract3DAutoSizeExample(): React.ReactNode {
     groundShadow,
     shadows,
     scene: themedModel,
+    backdrop: viewerBackdrop[theme],
     showDimensions: true,
     camera,
     controlsHelper,
@@ -155,6 +159,7 @@ export function Abstract3DAutoSizeExample(): React.ReactNode {
               <option value="systemair4">4</option>
               <option value="systemair5">5</option>
               <option value="systemair6">6</option>
+              <option value="systemair7">7 (fixed text)</option>
               <option value="materials">Materials</option>
               <option value="edges">Rounded edges</option>
             </select>

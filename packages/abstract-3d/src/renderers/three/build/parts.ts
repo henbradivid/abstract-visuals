@@ -2,6 +2,8 @@ import {
   BatchedMesh,
   Box3,
   type BufferGeometry,
+  type Camera,
+  Color,
   FrontSide,
   InstancedBufferAttribute,
   InstancedMesh,
@@ -33,7 +35,14 @@ export type Segment = {
   readonly normal?: Vec3;
 };
 
-export type TextEntry = { readonly text: string; readonly fontSize: number; readonly local: Matrix4 };
+/** `pixelSize` the CSS pixel size of a fixed size text, laid out in em, else 0, `outline` its outline's width in pixels, else 0 */
+export type TextEntry = {
+  readonly text: string;
+  readonly fontSize: number;
+  readonly local: Matrix4;
+  readonly pixelSize: number;
+  readonly outline: number;
+};
 
 export type Part =
   | {
@@ -52,6 +61,16 @@ export type Part =
       readonly firsts: ReadonlyArray<number>;
       readonly slotOfGlyph: Int32Array;
       readonly colors: InstancedBufferAttribute;
+      readonly pixelSizes: ReadonlyArray<number>;
+      /** Each slot's text's world matrix, as last placed */
+      readonly worlds: ReadonlyArray<Matrix4>;
+      /** Each slot's glyphs' scale, 1 for a world sized text, a fixed size text's world units per em as last scaled */
+      readonly scales: Float32Array;
+      /**
+       * With outlined texts, all outlines drawn before all fills, so no glyph's outline covers its neighbour's fill: `object`'s geometry and instance
+       * matrices, a child of `object`, so not picked
+       */
+      readonly halo?: InstancedMesh<BufferGeometry, ShaderMaterial> | undefined;
     }
   | {
       readonly kind: "line";
@@ -64,7 +83,11 @@ export type Part =
       readonly positions: InterleavedBuffer;
       readonly colors: InterleavedBuffer;
     }
-  | { readonly kind: "image"; readonly object: Mesh<BufferGeometry, MeshBasicMaterial>; readonly local: Matrix4 };
+  | {
+      readonly kind: "image";
+      readonly object: Mesh<BufferGeometry, MeshBasicMaterial>;
+      readonly local: Matrix4;
+    };
 
 /**
  * Per-instance color for hover and selection, as three.js's BatchedMesh examples color instances; with a depth material, the depth batch is created
@@ -78,15 +101,27 @@ export function createSolidPart(
   const depth = depthMaterial && createBatch(entries, depthMaterial);
   const batch = createBatch(entries, material);
   if (!depth) {
-    return { kind: "solid", object: batch, locals: entries.map((e) => e.local) };
+    return {
+      kind: "solid",
+      object: batch,
+      locals: entries.map((e) => e.local),
+    };
   }
   // Drawn in any order, as only its depth is
   depth.sortObjects = false;
   batch.add(depth);
-  return { kind: "solid", object: batch, locals: entries.map((e) => e.local), depth };
+  return {
+    kind: "solid",
+    object: batch,
+    locals: entries.map((e) => e.local),
+    depth,
+  };
 }
 
-type SolidEntry = { readonly geometry: BufferGeometry; readonly local: Matrix4 };
+type SolidEntry = {
+  readonly geometry: BufferGeometry;
+  readonly local: Matrix4;
+};
 
 function createBatch(entries: ReadonlyArray<SolidEntry>, material: Material): BatchedMesh {
   const geometries = [...new Set(entries.map((e) => e.geometry))];
@@ -102,35 +137,78 @@ function createBatch(entries: ReadonlyArray<SolidEntry>, material: Material): Ba
   return batch;
 }
 
+/** A fixed size text is laid out in em, and drawn its pixel size world units until scaled by `scaleTexts` */
 export function createTextPart(entries: ReadonlyArray<TextEntry>, atlas: GlyphAtlas): Part {
-  const layouts = entries.map((e) => layoutText(atlas, e.text, e.fontSize));
+  const layouts = entries.map((e) => layoutText(atlas, e.text, e.pixelSize > 0 ? 1 : e.fontSize));
   const quads = layouts.flat();
+  const slotOfGlyph = Int32Array.from(layouts.flatMap((l, slot) => l.map(() => slot)));
   const geometry = new PlaneGeometry();
   geometry.setAttribute("glyphRect", new InstancedBufferAttribute(Float32Array.from(quads.flatMap((q) => q.glyph.rect)), 4));
   const colors = new InstancedBufferAttribute(new Float32Array(quads.length * 4), 4);
   geometry.setAttribute("glyphColor", colors);
-  // Glyphs colored per instance, one draw call as troika's BatchedText; edges antialiased over one screen pixel, by the atlas texels per pixel
-  const material = new ShaderMaterial({
-    side: FrontSide,
-    transparent: true,
-    depthWrite: false,
-    uniforms: { atlas: { value: atlas.texture } },
-    defines: { SDF_EDGE, SDF_RADIUS: SDF_RADIUS.toFixed(1), ATLAS_SIZE: atlas.size.toFixed(1) },
-    vertexShader: textVertexShader,
-    fragmentShader: textFragmentShader,
-  });
-  const mesh = new InstancedMesh(geometry, material, quads.length);
-  // Drawn after the opaque batches, and never culled as a whole, as its glyphs move with their items
-  Object.assign(mesh, { renderOrder: 1, frustumCulled: false });
+  const pixels = entries.flatMap((e, slot) => layouts[slot]!.flatMap(() => [e.pixelSize > 0 ? FIXED_TEXT_WEIGHT : 0, e.outline]));
+  geometry.setAttribute("glyphPixels", new InstancedBufferAttribute(Float32Array.from(pixels), 2));
+  // Created first, so of the same render order and distance, as it has the same glyphs, three.js draws it just before the fills
+  const halo = entries.some((e) => e.outline > 0) ? createGlyphMesh(geometry, atlas, quads.length, true) : undefined;
+  const mesh = createGlyphMesh(geometry, atlas, quads.length, false);
+  if (halo) {
+    halo.instanceMatrix = mesh.instanceMatrix;
+    mesh.add(halo);
+  }
   return {
     kind: "text",
     object: mesh,
     locals: entries.map((e) => e.local),
     glyphs: quads.map((q) => new Matrix4().makeTranslation(q.x, q.y, 0).scale(new Vector3(q.width, q.height, 1))),
     firsts: layouts.reduce<ReadonlyArray<number>>((acc, l, i) => [...acc, acc[i]! + l.length], [0]),
-    slotOfGlyph: Int32Array.from(layouts.flatMap((l, slot) => l.map(() => slot))),
+    slotOfGlyph,
     colors,
+    pixelSizes: entries.map((e) => e.pixelSize),
+    worlds: entries.map(() => new Matrix4()),
+    scales: Float32Array.from(entries, (e) => e.pixelSize || 1),
+    halo,
   };
+}
+
+/**
+ * Glyphs colored per instance, one draw call as troika's BatchedText; edges antialiased over one screen pixel, by the atlas texels per pixel. The
+ * outlines' pass is the same shader with `HALO` defined, and the backdrop's color, see `setTextBackdrop`. Drawn after the opaque batches, and never
+ * culled as a whole, as its glyphs move with their items
+ */
+function createGlyphMesh(geometry: BufferGeometry, atlas: GlyphAtlas, count: number, halo: boolean): InstancedMesh<BufferGeometry, ShaderMaterial> {
+  const material = new ShaderMaterial({
+    side: FrontSide,
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      atlas: { value: atlas.texture },
+      ...(halo ? { backdrop: { value: new Color() }, hasBackdrop: { value: false } } : {}),
+    },
+    defines: {
+      SDF_EDGE,
+      SDF_RADIUS: SDF_RADIUS.toFixed(1),
+      ATLAS_SIZE: atlas.size.toFixed(1),
+      ...(halo ? { HALO: "" } : {}),
+    },
+    vertexShader: textVertexShader,
+    fragmentShader: textFragmentShader,
+  });
+  return Object.assign(new InstancedMesh(geometry, material, count), {
+    renderOrder: 1,
+    frustumCulled: false,
+  });
+}
+
+/**
+ * A text part's outlines are drawn in the backdrop, a CSS color, converted to the linear working color space, or without one in a contrasting color;
+ * only the outlines' pass reads it
+ */
+export function setTextBackdrop(part: Part, backdrop: string | undefined): void {
+  if (part.kind === "text" && part.halo) {
+    const { uniforms } = part.halo.material;
+    (uniforms["backdrop"]!.value as Color).set(backdrop ?? 0);
+    uniforms["hasBackdrop"]!.value = backdrop !== undefined;
+  }
 }
 
 export function createLinePart(segments: ReadonlyArray<Segment>, thickness: number): Part {
@@ -164,13 +242,10 @@ export function placeSlot(part: Part, slot: number, matrix: Matrix4): void {
       part.object.setMatrixAt(slot, scratch.multiplyMatrices(matrix, part.locals[slot]!));
       part.depth?.setMatrixAt(slot, scratch);
       break;
-    case "text": {
-      const text = scratch.multiplyMatrices(matrix, part.locals[slot]!);
-      for (let i = part.firsts[slot]!; i < part.firsts[slot + 1]!; i++) {
-        part.object.setMatrixAt(i, glyph.multiplyMatrices(text, part.glyphs[i]!));
-      }
+    case "text":
+      part.worlds[slot]!.multiplyMatrices(matrix, part.locals[slot]!);
+      writeGlyphs(part, slot);
       break;
-    }
     case "line": {
       const { start, end, normal } = part.segments[slot]!;
       part.world.set(vector.set(start.x, start.y, start.z).applyMatrix4(matrix).toArray(), slot * 9);
@@ -231,9 +306,8 @@ export function flushPart(part: Part, moved: boolean): void {
       }
       break;
     case "text":
-      part.object.instanceMatrix.needsUpdate = true;
+      moveGlyphs(part);
       part.colors.needsUpdate = true;
-      part.object.boundingSphere = null;
       break;
     case "line":
       writeSegments(part);
@@ -277,6 +351,40 @@ export function cullLines(part: Part, cameraPosition: Vector3): void {
   }
 }
 
+/** The world units per CSS pixel at view depth `depth` (ignored for an orthographic projection) on a canvas `heightPx` CSS pixels high */
+export function worldPerPx(projectionMatrix: Matrix4, depth: number, heightPx: number): number {
+  const e = projectionMatrix.elements;
+  // A perspective projection's last row is (0, 0, -1, 0), an orthographic one's (0, 0, 0, 1); e[5] is 1 / tan(fov / 2) or 2 * zoom / (top - bottom)
+  return ((e[15] === 0 ? depth : 1) * 2) / (e[5] * heightPx);
+}
+
+/**
+ * Scales the fixed size texts to their pixel size at their origin's depth for the camera, keeping their rotation; their glyphs' matrices stay the
+ * drawn quads, so they're picked as drawn
+ */
+export function scaleTexts(part: Part, camera: Camera, heightPx: number): void {
+  if (part.kind !== "text" || !part.pixelSizes.some((s) => s > 0)) {
+    return;
+  }
+  const changed = part.pixelSizes.reduce((acc, pixelSize, slot) => {
+    if (pixelSize === 0) {
+      return acc;
+    }
+    const depth = -vector.setFromMatrixPosition(part.worlds[slot]!).applyMatrix4(camera.matrixWorldInverse).z;
+    // Rounded to the stored float32, so an unchanged scale compares equal
+    const scale = Math.fround(worldPerPx(camera.projectionMatrix, depth, heightPx) * pixelSize);
+    if (scale === part.scales[slot]) {
+      return acc;
+    }
+    part.scales[slot] = scale;
+    writeGlyphs(part, slot);
+    return true;
+  }, false);
+  if (changed) {
+    moveGlyphs(part);
+  }
+}
+
 export function disposePart(part: Part): void {
   if (part.kind === "solid") {
     part.object.dispose();
@@ -284,9 +392,29 @@ export function disposePart(part: Part): void {
     part.depth?.material.dispose();
   } else if (part.kind !== "image") {
     part.object.geometry.dispose();
+    if (part.kind === "text") {
+      part.halo?.material.dispose();
+    }
   }
   const materials = part.object.material;
   (Array.isArray(materials) ? materials : [materials]).forEach((m: Material) => m.dispose());
+}
+
+/** Writes the slot's glyphs' matrices, its world matrix × its scale × each glyph's */
+function writeGlyphs(part: Extract<Part, { readonly kind: "text" }>, slot: number): void {
+  const text = scratch.copy(part.worlds[slot]!).scale(vector.setScalar(part.scales[slot]!));
+  for (let i = part.firsts[slot]!; i < part.firsts[slot + 1]!; i++) {
+    part.object.setMatrixAt(i, glyph.multiplyMatrices(text, part.glyphs[i]!));
+  }
+}
+
+/** Uploads the moved glyphs' matrices, which the outlines' pass shares, and drops both passes' bounds alike, so they still sort as one */
+function moveGlyphs(part: Extract<Part, { readonly kind: "text" }>): void {
+  part.object.instanceMatrix.needsUpdate = true;
+  part.object.boundingSphere = null;
+  if (part.halo) {
+    part.halo.boundingSphere = null;
+  }
 }
 
 /** Packs the visible segments first and draws only those, as a hidden one collapsed to a point still drew a dot of the line's caps */
@@ -305,27 +433,57 @@ function writeSegments(part: Extract<Part, { readonly kind: "line" }>): void {
   part.colors.needsUpdate = true;
 }
 
+/**
+ * Screen pixels a fixed size text's glyph edges are moved outward by, to make small text bolder, as unhinted distance field text at about 14 px looks
+ * thin; world sized text's stay on the distance field's edge
+ */
+export const FIXED_TEXT_WEIGHT = 0.1;
+
+// `glyphPixels` is the weight and the outline's width, in screen pixels; the outlines' pass draws outlined glyphs only, the others' quads put
+// outside the clip volume
 const textVertexShader = /* glsl */ `
 attribute vec4 glyphRect;
 attribute vec4 glyphColor;
+attribute vec2 glyphPixels;
 varying vec2 vUv;
 varying vec4 vColor;
+varying vec2 vPixels;
 void main() {
   vUv = glyphRect.xy + uv * glyphRect.zw;
   vColor = glyphColor;
+  vPixels = glyphPixels;
   gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  #ifdef HALO
+  if (glyphPixels.y == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  #endif
 }`;
 
+// The fill in the text's color; the outline, a map label's halo, `vPixels.y` pixels past the edge, covered by the fill where they meet, in the
+// backdrop's color, not tone mapped, as Neutral tone mapping shifts even mid tones, so it's the backdrop's on screen, else dark around light text,
+// else white
 const textFragmentShader = /* glsl */ `
 uniform sampler2D atlas;
+#ifdef HALO
+uniform vec3 backdrop;
+uniform bool hasBackdrop;
+#endif
 varying vec2 vUv;
 varying vec4 vColor;
+varying vec2 vPixels;
 void main() {
   vec2 texel = vUv * ATLAS_SIZE;
   float texelsPerPixel = 0.5 * (length(dFdx(texel)) + length(dFdy(texel)));
-  float pixels = (texture2D(atlas, vUv).r - SDF_EDGE) * SDF_RADIUS / texelsPerPixel;
+  float pixels = (texture2D(atlas, vUv).r - SDF_EDGE) * SDF_RADIUS / texelsPerPixel + vPixels.x;
+  #ifdef HALO
+  vec3 contrast = dot(vColor.rgb, vec3(0.2126, 0.7152, 0.0722)) > 0.5 ? vec3(0.01) : vec3(1.0);
+  gl_FragColor = vec4(hasBackdrop ? backdrop : contrast, vColor.a * clamp(pixels + vPixels.y + 0.5, 0.0, 1.0));
+  if (!hasBackdrop) {
+    #include <tonemapping_fragment>
+  }
+  #else
   gl_FragColor = vec4(vColor.rgb, vColor.a * clamp(pixels + 0.5, 0.0, 1.0));
   #include <tonemapping_fragment>
+  #endif
   #include <colorspace_fragment>
 }`;
 

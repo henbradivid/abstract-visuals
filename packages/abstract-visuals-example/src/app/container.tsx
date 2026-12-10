@@ -34,7 +34,7 @@ const examples = [
 export function Container(): React.JSX.Element {
   const [selected, setSelected] = React.useState((): Example => {
     const fromStorage = localStorage.getItem("selected");
-    return fromStorage !== null && examples.includes(fromStorage as Example) ? (fromStorage as Example) : examples[0];
+    return fromStorage !== null && examples.includes(fromStorage as Example) ? (fromStorage as Example) : "Abstract3DAutoSize";
   });
   const [theme, setTheme] = React.useState((): Theme => (localStorage.getItem("theme") === "dark" ? "dark" : "light"));
 

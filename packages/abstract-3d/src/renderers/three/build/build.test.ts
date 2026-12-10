@@ -1,4 +1,4 @@
-import { BatchedMesh, InstancedMesh, Matrix4, PerspectiveCamera, Raycaster, Vector2, Vector3, Vector4 } from "three";
+import { BatchedMesh, Color, Euler, InstancedMesh, Matrix4, PerspectiveCamera, Quaternion, Raycaster, Vector2, Vector3, Vector4 } from "three";
 import { assert, describe, expect, it } from "vitest";
 import type { Group, Scene } from "../../../abstract-3d.js";
 import { alignedDimension, bounds3FromPosAndSize, box, culledLine, group, image, sphere, text, vec3, vec3Zero } from "../../../abstract-3d.js";
@@ -9,7 +9,8 @@ import { placeHotspots } from "../hotspots/hotspots.js";
 import type { GlyphBitmap } from "../text/text.js";
 import { createGlyphAtlas, SDF_BUFFER } from "../text/text.js";
 import type { BuiltScene } from "./build.js";
-import { animateScene, buildScene, cullScene, disposeScene, getGroupBox, getPickables, getPickedItem, paintScene } from "./build.js";
+import { animateScene, buildScene, cullScene, disposeScene, getGroupBox, getPickables, getPickedItem, paintScene, setBackdrop } from "./build.js";
+import { FIXED_TEXT_WEIGHT, worldPerPx } from "./parts.js";
 
 const red = { normal: "rgb(255, 0, 0)" };
 const blue = { normal: "rgb(0, 0, 255)", opacity: 0.5 };
@@ -38,19 +39,39 @@ const groupId = (g: Group): string => {
   const { id = "" }: Record<string, string | undefined> = g.data ?? {};
   return id;
 };
-const build = (s: Scene, structure = idle, activeRelations?: ReadonlyArray<string>): BuiltScene =>
-  buildScene(compileScene(s, groupId), { structure, activeRelations, geometries: new Map(), atlas: createGlyphAtlas(rasterize, 256) });
+const build = (s: Scene, structure = idle, activeRelations?: ReadonlyArray<string>, backdrop?: string): BuiltScene =>
+  buildScene(compileScene(s, groupId), { structure, activeRelations, backdrop, geometries: new Map(), atlas: createGlyphAtlas(rasterize, 256) });
 const firstBatch = (built: BuiltScene): BatchedMesh => {
   const [batch] = batches(built);
   assert(batch);
   return batch;
 };
 const relation = (id: string): NonNullable<Scene["relations"]>[number] => ({ id, pos: vec3Zero, groups: [group([box(vec3(1, 1, 1), red)])] });
+/** A camera at `z` on the z axis, looking down -z */
+const cameraAt = (z: number): PerspectiveCamera => {
+  const camera = new PerspectiveCamera(45, 1, 1, 1000);
+  camera.position.set(0, 0, z);
+  camera.updateMatrixWorld();
+  return camera;
+};
+const scaleOf = (m: Matrix4): number => new Vector3().setFromMatrixScale(m).z;
+const round = (v: number): number => Math.round(v * 1000) / 1000 + 0;
 const batches = (built: BuiltScene): ReadonlyArray<BatchedMesh> => built.root.children.filter((o): o is BatchedMesh => o instanceof BatchedMesh);
 
 /** Each image's render order and whether it's depth tested */
 const getImageDrawing = (built: BuiltScene): ReadonlyArray<unknown> =>
   built.parts.flatMap((p) => (p.kind === "image" ? [[p.object.renderOrder, p.object.material.depthTest]] : []));
+
+/** Whether the outlines' pass draws the backdrop, its color as CSS hex, and its linear red */
+function outlineOf(built: BuiltScene): ReadonlyArray<unknown> {
+  const textPart = built.parts.find((p) => p.kind === "text");
+  assert(textPart?.kind === "text" && textPart.halo);
+  // A map, as the build's and lint's compiler options disagree on whether an index signature's value may be undefined
+  const uniforms = new Map(Object.entries(textPart.halo.material.uniforms));
+  const backdrop: unknown = uniforms.get("backdrop")?.value;
+  assert(backdrop instanceof Color);
+  return [uniforms.get("hasBackdrop")?.value, backdrop.getHexString(), round(backdrop.r)];
+}
 
 /** The id of the group under the screen center for a camera at `x` looking down -z */
 function pickId(built: BuiltScene, x: number): string | undefined {
@@ -252,10 +273,101 @@ describe("buildScene", () => {
     );
     const line = built.parts.find((p) => p.kind === "line")!;
     const endX = (): number => (line.object.geometry.getAttribute("instanceEnd") as unknown as { readonly getX: (i: number) => number }).getX(0);
-    cullScene(built, new Vector3(0, 0, -100));
+    cullScene(built, cameraAt(-100), 600);
     expect([line.object.geometry.instanceCount, endX()]).toEqual([1, 20]);
-    cullScene(built, new Vector3(0, 0, 100));
+    cullScene(built, cameraAt(100), 600);
     expect([line.object.geometry.instanceCount, endX()]).toEqual([1, 10]);
+  });
+
+  it("scales fixed size texts' glyphs with the camera's distance, keeping their rotation, and world sized texts' not", () => {
+    const rot = vec3(0, 0.3, 0);
+    const built = build(scene([group([text(vec3Zero, "AB", 12, red, rot, undefined, true), text(vec3(0, -50, 0), "C", 10, red)])]));
+    const textPart = built.parts.find((p) => p.kind === "text");
+    assert(textPart?.kind === "text");
+    const fixed = textPart.pixelSizes.indexOf(12);
+    const glyphs = (): ReadonlyArray<Matrix4> =>
+      Array.from({ length: textPart.object.count }, (_, i) => textPart.object.getMatrixAt(i, new Matrix4()));
+    const turned = new Quaternion().setFromEuler(new Euler(rot.x, rot.y, rot.z));
+    const near = cameraAt(100);
+    cullScene(built, near, 600);
+    const before = glyphs();
+    // The glyph's own z scale is 1, so its matrix' z scale is the text's
+    expect(scaleOf(before.find((_, i) => textPart.slotOfGlyph.at(i) === fixed) ?? new Matrix4())).toBeCloseTo(
+      worldPerPx(near.projectionMatrix, 100, 600) * 12,
+      5
+    );
+    cullScene(built, cameraAt(200), 600);
+    // A fixed text's glyphs twice as large and turned as the text, a world sized text's as they were
+    const changes = glyphs().map((m, i) => {
+      const was = before.at(i) ?? new Matrix4();
+      const quaternion = new Quaternion();
+      m.decompose(new Vector3(), quaternion, new Vector3());
+      return textPart.slotOfGlyph.at(i) === fixed ? [round(scaleOf(m) / scaleOf(was)), round(quaternion.angleTo(turned))] : m.equals(was);
+    });
+    expect(changes).toEqual(Array.from(textPart.slotOfGlyph, (slot) => (slot === fixed ? [2, 0] : true)));
+  });
+
+  it("makes fixed size texts' glyphs bolder, outlines outlined texts' by 1.5 pixels, and leaves world sized ones as they are", () => {
+    const built = build(
+      scene([
+        group([
+          text(vec3Zero, "AB", 14, red, vec3Zero, undefined, true, true),
+          text(vec3(0, -50, 0), "C", 10, red),
+          text(vec3(0, 50, 0), "D", 16, red, vec3Zero, undefined, true),
+        ]),
+      ])
+    );
+    const textPart = built.parts.find((p) => p.kind === "text");
+    assert(textPart?.kind === "text");
+    const [outlined, fixed] = [textPart.pixelSizes.indexOf(14), textPart.pixelSizes.indexOf(16)];
+    const weight = Math.fround(FIXED_TEXT_WEIGHT);
+    expect(Array.from(textPart.object.geometry.getAttribute("glyphPixels").array)).toEqual(
+      Array.from(textPart.slotOfGlyph).flatMap((slot) => (slot === outlined ? [weight, 1.5] : slot === fixed ? [weight, 0] : [0, 0]))
+    );
+    expect(Array.from(textPart.slotOfGlyph).filter((slot) => slot === outlined)).toHaveLength(2);
+  });
+
+  it("draws outlined texts' outlines in a pass of their own just before the fills, with the same glyphs, not picked, and disposed once", () => {
+    const without = build(scene([group([text(vec3Zero, "AB", 10, red)])])).parts.find((p) => p.kind === "text");
+    const built = build(scene([group([text(vec3Zero, "AB", 10, red, vec3Zero, undefined, false, true)], vec3Zero, vec3Zero, [], { id: "label" })]));
+    const textPart = built.parts.find((p) => p.kind === "text");
+    assert(without?.kind === "text" && textPart?.kind === "text");
+    expect(without.halo).toBeUndefined();
+    const { object: fill, halo } = textPart;
+    assert(halo);
+    // A child of the fills, of their render order but created first, so three.js draws it just before them; its bounds dropped with theirs
+    expect([halo.parent === fill, halo.renderOrder, halo.id < fill.id, halo.boundingSphere, fill.boundingSphere]).toEqual([
+      true,
+      fill.renderOrder,
+      true,
+      null,
+      null,
+    ]);
+    expect([halo.geometry === fill.geometry, halo.instanceMatrix === fill.instanceMatrix, halo.count, halo.frustumCulled]).toEqual([
+      true,
+      true,
+      fill.count,
+      false,
+    ]);
+    expect([Object.keys(halo.material.defines).includes("HALO"), halo.material === fill.material]).toEqual([true, false]);
+    expect(getPickables(built)).not.toContain(halo);
+    expect(pickId(built, 0)).toBe("label");
+    const disposed: Array<string> = [];
+    halo.material.addEventListener("dispose", () => disposed.push("halo material"));
+    fill.geometry.addEventListener("dispose", () => disposed.push("geometry"));
+    disposeScene(built);
+    expect(disposed).toEqual(["geometry", "halo material"]);
+  });
+
+  it("draws outlines in the backdrop's color, in the linear working color space, as built and set again, else in a contrasting one", () => {
+    const outlined = scene([group([text(vec3Zero, "AB", 10, red, vec3Zero, undefined, false, true)])]);
+    expect(outlineOf(build(outlined))).toEqual([false, "000000", 0]);
+    const built = build(outlined, idle, undefined, "#cccccc");
+    expect(outlineOf(built)).toEqual([true, "cccccc", 0.604]);
+    setBackdrop(built, "#14161a");
+    expect(outlineOf(built)).toEqual([true, "14161a", 0.007]);
+    setBackdrop(built, undefined);
+    expect(outlineOf(built)[0]).toBe(false);
   });
 
   it("disposes its batches and materials", () => {

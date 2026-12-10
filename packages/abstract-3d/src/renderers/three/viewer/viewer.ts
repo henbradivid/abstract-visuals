@@ -34,6 +34,7 @@ import {
   getSolidsBox,
   moveTarget,
   paintScene,
+  setBackdrop,
 } from "../build/build.js";
 import type { TextureCache } from "../build/materials.js";
 import { disposeTextures } from "../build/materials.js";
@@ -342,6 +343,10 @@ function apply<Content>(v: Viewer<Content>, changes: ReadonlySet<Change>): void 
     });
     v.stats.paintMs = performance.now() - start;
   }
+  // A build reads it from the options
+  if (changes.has("backdrop") && v.built) {
+    setBackdrop(v.built, options.backdrop);
+  }
   if (changes.has("dimensions") && v.built) {
     v.built.dimensions.visible = options.showDimensions ?? true;
   }
@@ -434,7 +439,7 @@ function renderFrame<Content>(v: Viewer<Content>, now: number): void {
   }
   camera.updateMatrixWorld();
   if (built) {
-    cullScene(built, camera.position);
+    cullScene(built, camera, v.size.height);
     placeHotspots(built.hotspots, camera);
   }
   if (v.loaded) {

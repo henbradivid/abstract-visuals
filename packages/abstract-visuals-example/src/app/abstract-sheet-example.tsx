@@ -36,7 +36,13 @@ export function AbstractSheetExample(): React.JSX.Element {
   return (
     <div style={{ display: "flex", height: "100%" }}>
       <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-        <div style={{ display: "flex", height: "20px", background: "rgb(251,  251, 251)" }}>
+        <div
+          style={{
+            display: "flex",
+            height: "20px",
+            background: "rgb(251,  251, 251)",
+          }}
+        >
           <button
             onClick={() => {
               for (const f of toCsv(as)) {
@@ -49,6 +55,7 @@ export function AbstractSheetExample(): React.JSX.Element {
           <button onClick={() => FileSaver.saveAs(new Blob([toXlsx(as)], { type: "text/plain" }), `abstract-visuals.xlsx`)}>xlsx</button>
         </div>
       </div>
+
       <ToReact abstractSheet={as} />
     </div>
   );

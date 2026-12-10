@@ -77,6 +77,11 @@ export type ViewerOptions<Content> = {
   /** The resolution: `low` 1 and `medium` up to 1.5 pixels per CSS pixel, `high`, the default, the screen's; `auto` high until moving gets slow */
   readonly quality?: Quality;
   readonly useAlphaTest?: boolean;
+  /**
+   * The CSS color behind the canvas, which is transparent, e.g. its container's background; texts' outlines are drawn in it, so they blend into it.
+   * Without it, an outline is dark around light text, else white
+   */
+  readonly backdrop?: string;
   readonly popovers?: ReadonlyArray<Popover<Content>>;
   readonly getTooltips?: (id: string) => ReadonlyArray<Popover<Content>>;
   /** Mounts popover and tooltip content, e.g. as React portals; without it, strings and DOM nodes are mounted directly */
@@ -112,7 +117,19 @@ export type ViewerOptions<Content> = {
 };
 
 /** What an update has to redo, in the order it's redone */
-export type Change = "compile" | "build" | "shadow" | "camera" | "controls" | "gizmo" | "lights" | "quality" | "paint" | "dimensions" | "overlays";
+export type Change =
+  | "compile"
+  | "build"
+  | "shadow"
+  | "camera"
+  | "controls"
+  | "gizmo"
+  | "lights"
+  | "quality"
+  | "paint"
+  | "backdrop"
+  | "dimensions"
+  | "overlays";
 
 /** What passing each option redoes; callbacks and what's read later need nothing */
 export const effects: { readonly [K in keyof ViewerOptions<unknown>]-?: ReadonlyArray<Change> } = {
@@ -122,6 +139,7 @@ export const effects: { readonly [K in keyof ViewerOptions<unknown>]-?: Readonly
   activeRelations: ["build"],
   visibleTypes: ["build"],
   useAlphaTest: ["build"],
+  backdrop: ["backdrop"],
   selectedIds: ["paint"],
   hoveredIds: ["paint"],
   showDimensions: ["dimensions"],
